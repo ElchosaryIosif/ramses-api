@@ -2,21 +2,30 @@ package gr.ramsesbazaar.core.seo;
 
 import gr.ramsesbazaar.core.config.AppProperties;
 import gr.ramsesbazaar.core.entity.Product;
+import gr.ramsesbazaar.core.entity.Review;
 import gr.ramsesbazaar.core.repository.ProductRepository;
+import gr.ramsesbazaar.core.repository.RatingSummary;
+import gr.ramsesbazaar.core.repository.ReviewRepository;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class SeoServiceTest {
 
-    private final SeoService seo = new SeoService(mock(ProductRepository.class),
+    private final ReviewRepository reviews = mock(ReviewRepository.class);
+    private final SeoService seo = new SeoService(mock(ProductRepository.class), reviews,
             new AppProperties("s", "p", null, null, "https://ramsesbazaar.com"));
 
     private JsonNode productJsonLd(String category, String price) {
@@ -52,5 +61,32 @@ class SeoServiceTest {
         assertThat(returns.path("applicableCountry").asString()).isEqualTo("GR");
         assertThat(returns.path("merchantReturnDays").asInt()).isEqualTo(14);
         assertThat(returns.path("returnFees").asString()).endsWith("ReturnFeesCustomerResponsibility");
+    }
+
+    @Test
+    void noRatingWithoutReviews() {
+        JsonNode ld = productJsonLd("jewelry", "20");
+        assertThat(ld.has("aggregateRating")).isFalse();
+        assertThat(ld.has("review")).isFalse();
+    }
+
+    @Test
+    void publishedReviewsGiveARating() {
+        when(reviews.summary("k3x9a")).thenReturn(new RatingSummary(3L, 4.666));
+        Review r = new Review();
+        r.setAuthor("Μαρία Κ.");
+        r.setRating(4);
+        r.setBody("Ωραίο");
+        r.setCreatedAt(Instant.parse("2026-12-01T22:30:00Z"));
+        when(reviews.findByProductIdAndStatusOrderByCreatedAtDesc(eq("k3x9a"), any(), any())).thenReturn(List.of(r));
+
+        JsonNode ld = productJsonLd("jewelry", "20");
+        assertThat(ld.path("aggregateRating").path("ratingValue").asString()).isEqualTo("4.7");
+        assertThat(ld.path("aggregateRating").path("reviewCount").asInt()).isEqualTo(3);
+        JsonNode review = ld.path("review").get(0);
+        assertThat(review.path("author").path("name").asString()).isEqualTo("Μαρία Κ.");
+        assertThat(review.path("reviewRating").path("ratingValue").asString()).isEqualTo("4");
+        // Athens time: 00:30 on 2 December.
+        assertThat(review.path("datePublished").asString()).isEqualTo("2026-12-02");
     }
 }

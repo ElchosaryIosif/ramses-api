@@ -18,6 +18,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -102,6 +103,9 @@ public class OrderService {
             order.setStatus(OrderStatus.valueOf(status));
         } catch (IllegalArgumentException | NullPointerException e) {
             throw bad("invalid_status");
+        }
+        if (order.getStatus() == OrderStatus.SHIPPED && order.getShippedAt() == null) {
+            order.setShippedAt(Instant.now());
         }
         return OrderDto.from(order);
     }

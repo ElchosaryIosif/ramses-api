@@ -68,6 +68,9 @@ public class ShopOrder {
     @BatchSize(size = 50)
     private List<OrderItem> items = new ArrayList<>();
 
+    /** When the order was first marked SHIPPED; the review invite is timed from it. */
+    private Instant shippedAt;
+
     @CreationTimestamp
     @Column(nullable = false, updatable = false)
     private Instant createdAt;
