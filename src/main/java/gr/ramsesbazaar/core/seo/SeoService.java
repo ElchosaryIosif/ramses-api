@@ -24,6 +24,7 @@ public class SeoService {
     private static final String SHOP = "Ramses Bazaar";
     private static final BigDecimal FREE_SHIPPING_AT = new BigDecimal("50");
     private static final String SHIPPING_COST = "3.50";
+    private static final int RETURN_DAYS = 14;
     private static final int MAX_DESCRIPTION = 160;
     private static final Map<String, String> CATEGORY_GR = Map.of(
             "jewelry", "Κοσμήματα", "clothes", "Ρούχα", "home", "Διακόσμηση",
@@ -276,7 +277,9 @@ public class SeoService {
         j.append(",\"name\":").append(json(p.getName()));
         j.append(",\"description\":").append(json(description));
         j.append(",\"sku\":").append(json(p.getId()));
-        j.append(",\"category\":").append(json(CATEGORY_GR.getOrDefault(p.getCategory(), p.getCategory())));
+        // Google only accepts its own product taxonomy here, not the shop's Greek labels.
+        String googleCategory = GOOGLE_CATEGORY.get(p.getCategory());
+        if (googleCategory != null) j.append(",\"category\":").append(json(googleCategory));
         if (image != null) j.append(",\"image\":[").append(json(image)).append("]");
         j.append(",\"brand\":{\"@type\":\"Brand\",\"name\":").append(json(SHOP)).append("}");
         j.append(",\"offers\":{\"@type\":\"Offer\"");
@@ -288,7 +291,19 @@ public class SeoService {
         j.append(",\"shippingDetails\":{\"@type\":\"OfferShippingDetails\"");
         j.append(",\"shippingRate\":{\"@type\":\"MonetaryAmount\",\"currency\":\"EUR\",\"value\":")
                 .append(json(freeShipping ? "0" : SHIPPING_COST)).append("}");
-        j.append(",\"shippingDestination\":{\"@type\":\"DefinedRegion\",\"addressCountry\":\"GR\"}}");
+        j.append(",\"shippingDestination\":{\"@type\":\"DefinedRegion\",\"addressCountry\":\"GR\"}");
+        // As the policies page says: 2–4 business days, i.e. up to a day to dispatch, then ACS.
+        j.append(",\"deliveryTime\":{\"@type\":\"ShippingDeliveryTime\"");
+        j.append(",\"handlingTime\":{\"@type\":\"QuantitativeValue\",\"minValue\":0,\"maxValue\":1,\"unitCode\":\"DAY\"}");
+        j.append(",\"transitTime\":{\"@type\":\"QuantitativeValue\",\"minValue\":2,\"maxValue\":3,\"unitCode\":\"DAY\"}}}");
+        // As the policies page says: 14 days from receipt, by post, return shipping paid by the buyer.
+        j.append(",\"hasMerchantReturnPolicy\":{\"@type\":\"MerchantReturnPolicy\"");
+        j.append(",\"applicableCountry\":\"GR\"");
+        j.append(",\"returnPolicyCategory\":\"https://schema.org/MerchantReturnFiniteReturnWindow\"");
+        j.append(",\"merchantReturnDays\":").append(RETURN_DAYS);
+        j.append(",\"returnMethod\":\"https://schema.org/ReturnByMail\"");
+        j.append(",\"returnFees\":\"https://schema.org/ReturnFeesCustomerResponsibility\"");
+        j.append(",\"merchantReturnLink\":").append(json(props.siteUrl() + "/policies")).append("}");
         j.append("}}");
         return j.toString();
     }
