@@ -1,7 +1,9 @@
 package gr.ramsesbazaar.core.controller;
 
 import com.jayway.jsonpath.JsonPath;
+import gr.ramsesbazaar.core.repository.ShopOrderRepository;
 import gr.ramsesbazaar.core.service.OrderPlaced;
+import gr.ramsesbazaar.core.service.ReviewService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -16,8 +18,11 @@ import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -45,6 +50,12 @@ class ApiTests {
 
     @Autowired
     private PlacedOrders placed;
+
+    @Autowired
+    private ReviewService reviewService;
+
+    @Autowired
+    private ShopOrderRepository orderRepository;
 
     private MockMvc mvc;
 
@@ -371,5 +382,103 @@ class ApiTests {
         assertThat(mvc.perform(get("/api/seo/product/nothing-here")).andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString())
                 .contains("<meta name=\"robots\" content=\"noindex\" />");
+    }
+
+    @Test
+    void onlyInvitedBuyersCanReviewAndOnlyPublishedReviewsShow() throws Exception {
+        String admin = login("ramses1996");
+        saveCatalogue(admin, 0, product("ring1", "20", true, null), product("other", "9", true, null));
+        String order = "{\"name\":\"Μαρία Κωνσταντίνου\",\"phone\":\"690\",\"email\":\"m@x.gr\","
+                + "\"address\":\"Καλαμάτα\",\"items\":[{\"id\":\"ring1\",\"qty\":2}]}";
+        String receipt = mvc.perform(post("/api/orders").contentType(MediaType.APPLICATION_JSON).content(order))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        UUID orderId = UUID.fromString(JsonPath.read(receipt, "$.id"));
+
+        // Not shipped yet: no invite is due.
+        Instant now = Instant.now();
+        assertThat(reviewService.ordersDueForInvite(now)).isEmpty();
+
+        mvc.perform(patch("/api/orders/" + orderId).header(HttpHeaders.AUTHORIZATION, "Bearer " + admin)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"SHIPPED\"}")).andExpect(status().isOk());
+        assertThat(orderRepository.findById(orderId).orElseThrow().getShippedAt()).isNotNull();
+        // Shipped just now: still too early.
+        assertThat(reviewService.ordersDueForInvite(now)).isEmpty();
+        Instant later = now.plus(ReviewService.INVITE_AFTER_SHIPPING).plus(Duration.ofHours(1));
+        assertThat(reviewService.ordersDueForInvite(later)).containsExactly(orderId);
+
+        String token = reviewService.prepareInvite(orderId, now).orElseThrow().token();
+        reviewService.markInviteSent(orderId, now);
+        assertThat(reviewService.ordersDueForInvite(later)).isEmpty();
+
+        // Unknown links get nothing.
+        mvc.perform(get("/api/reviews/invite/" + "A".repeat(43))).andExpect(status().isNotFound());
+        mvc.perform(get("/api/reviews/invite/short")).andExpect(status().isNotFound());
+
+        mvc.perform(get("/api/reviews/invite/" + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.firstName").value("Μαρία"))
+                .andExpect(jsonPath("$.suggestedAuthor").value("Μαρία Κ."))
+                .andExpect(jsonPath("$.items", hasSize(1)))
+                .andExpect(jsonPath("$.items[0].productId").value("ring1"))
+                .andExpect(jsonPath("$.items[0].reviewed").value(false));
+
+        String review = "{\"productId\":\"ring1\",\"rating\":5,\"body\":\"Πανέμορφο!\",\"author\":\"\"}";
+        // Only products from this order, real ratings and no links.
+        mvc.perform(post("/api/reviews/invite/" + token).contentType(MediaType.APPLICATION_JSON)
+                        .content(review.replace("ring1", "other")))
+                .andExpect(status().isUnprocessableContent()).andExpect(jsonPath("$.error").value("not_in_order"));
+        mvc.perform(post("/api/reviews/invite/" + token).contentType(MediaType.APPLICATION_JSON)
+                        .content(review.replace("\"rating\":5", "\"rating\":6")))
+                .andExpect(status().isUnprocessableContent());
+        mvc.perform(post("/api/reviews/invite/" + token).contentType(MediaType.APPLICATION_JSON)
+                        .content(review.replace("Πανέμορφο!", "cheap pills at www.spam.example")))
+                .andExpect(status().isUnprocessableContent()).andExpect(jsonPath("$.error").value("links_not_allowed"));
+
+        mvc.perform(post("/api/reviews/invite/" + token).contentType(MediaType.APPLICATION_JSON).content(review))
+                .andExpect(status().isCreated());
+        mvc.perform(post("/api/reviews/invite/" + token).contentType(MediaType.APPLICATION_JSON).content(review))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.error").value("already_reviewed"));
+        mvc.perform(get("/api/reviews/invite/" + token)).andExpect(jsonPath("$.items[0].reviewed").value(true));
+
+        // Waits for the shop: nothing public yet.
+        mvc.perform(get("/api/reviews/product/ring1"))
+                .andExpect(jsonPath("$.count").value(0)).andExpect(jsonPath("$.reviews", hasSize(0)));
+        assertThat(mvc.perform(get("/api/seo/product/item-ring1-ring1")).andReturn().getResponse().getContentAsString())
+                .doesNotContain("aggregateRating");
+
+        mvc.perform(get("/api/reviews")).andExpect(status().isUnauthorized());
+        String list = mvc.perform(get("/api/reviews").header(HttpHeaders.AUTHORIZATION, "Bearer " + admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].status").value("PENDING"))
+                .andExpect(jsonPath("$[0].author").value("Μαρία Κ."))
+                .andExpect(jsonPath("$[0].customerName").value("Μαρία Κωνσταντίνου"))
+                .andReturn().getResponse().getContentAsString();
+        String reviewId = JsonPath.read(list, "$[0].id");
+
+        mvc.perform(patch("/api/reviews/" + reviewId).header(HttpHeaders.AUTHORIZATION, "Bearer " + admin)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"PUBLISHED\",\"reply\":\"Ευχαριστούμε!\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PUBLISHED"))
+                .andExpect(jsonPath("$.publishedAt").isNotEmpty());
+
+        mvc.perform(get("/api/reviews/product/ring1"))
+                .andExpect(jsonPath("$.count").value(1))
+                .andExpect(jsonPath("$.average").value(5.0))
+                .andExpect(jsonPath("$.reviews[0].author").value("Μαρία Κ."))
+                .andExpect(jsonPath("$.reviews[0].reply").value("Ευχαριστούμε!"))
+                // Never the customer's email or full name.
+                .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("m@x.gr"))));
+        assertThat(mvc.perform(get("/api/seo/product/item-ring1-ring1")).andReturn().getResponse().getContentAsString())
+                .contains("\"aggregateRating\":{\"@type\":\"AggregateRating\",\"ratingValue\":\"5.0\"")
+                .contains("\"reviewCount\":1")
+                .contains("\"author\":{\"@type\":\"Person\",\"name\":\"Μαρία Κ.\"}")
+                .contains("\"reviewBody\":\"Πανέμορφο!\"");
+
+        // A cancelled order is no longer a verified purchase.
+        mvc.perform(patch("/api/orders/" + orderId).header(HttpHeaders.AUTHORIZATION, "Bearer " + admin)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"CANCELLED\"}")).andExpect(status().isOk());
+        mvc.perform(get("/api/reviews/invite/" + token)).andExpect(status().isNotFound());
     }
 }

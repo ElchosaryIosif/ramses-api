@@ -2,12 +2,19 @@ package gr.ramsesbazaar.core.seo;
 
 import gr.ramsesbazaar.core.config.AppProperties;
 import gr.ramsesbazaar.core.entity.Product;
+import gr.ramsesbazaar.core.entity.Review;
+import gr.ramsesbazaar.core.entity.ReviewStatus;
 import gr.ramsesbazaar.core.repository.ProductRepository;
+import gr.ramsesbazaar.core.repository.RatingSummary;
+import gr.ramsesbazaar.core.repository.ReviewRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -24,6 +31,7 @@ public class SeoService {
     private static final String SHOP = "Ramses Bazaar";
     private static final BigDecimal FREE_SHIPPING_AT = new BigDecimal("50");
     private static final String SHIPPING_COST = "3.50";
+    private static final int RETURN_DAYS = 14;
     private static final int MAX_DESCRIPTION = 160;
     private static final Map<String, String> CATEGORY_GR = Map.of(
             "jewelry", "Κοσμήματα", "clothes", "Ρούχα", "home", "Διακόσμηση",
@@ -46,7 +54,12 @@ public class SeoService {
             "incense", "Home & Garden > Decor > Home Fragrances > Incense",
             "collectibles", "Arts & Entertainment > Hobbies & Creative Arts > Collectibles");
 
+    /** Reviews written out in full in a product's structured data; the rating counts them all. */
+    private static final int MARKUP_REVIEWS = 5;
+    private static final ZoneId ATHENS = ZoneId.of("Europe/Athens");
+
     private final ProductRepository productRepository;
+    private final ReviewRepository reviewRepository;
     private final AppProperties props;
 
     @Transactional(readOnly = true)
@@ -276,9 +289,12 @@ public class SeoService {
         j.append(",\"name\":").append(json(p.getName()));
         j.append(",\"description\":").append(json(description));
         j.append(",\"sku\":").append(json(p.getId()));
-        j.append(",\"category\":").append(json(CATEGORY_GR.getOrDefault(p.getCategory(), p.getCategory())));
+        // Google only accepts its own product taxonomy here, not the shop's Greek labels.
+        String googleCategory = GOOGLE_CATEGORY.get(p.getCategory());
+        if (googleCategory != null) j.append(",\"category\":").append(json(googleCategory));
         if (image != null) j.append(",\"image\":[").append(json(image)).append("]");
         j.append(",\"brand\":{\"@type\":\"Brand\",\"name\":").append(json(SHOP)).append("}");
+        appendReviews(j, p.getId());
         j.append(",\"offers\":{\"@type\":\"Offer\"");
         j.append(",\"url\":").append(json(url));
         j.append(",\"priceCurrency\":\"EUR\",\"price\":").append(json(p.getPrice().toPlainString()));
@@ -288,9 +304,49 @@ public class SeoService {
         j.append(",\"shippingDetails\":{\"@type\":\"OfferShippingDetails\"");
         j.append(",\"shippingRate\":{\"@type\":\"MonetaryAmount\",\"currency\":\"EUR\",\"value\":")
                 .append(json(freeShipping ? "0" : SHIPPING_COST)).append("}");
-        j.append(",\"shippingDestination\":{\"@type\":\"DefinedRegion\",\"addressCountry\":\"GR\"}}");
+        j.append(",\"shippingDestination\":{\"@type\":\"DefinedRegion\",\"addressCountry\":\"GR\"}");
+        // As the policies page says: 2–4 business days, i.e. up to a day to dispatch, then ACS.
+        j.append(",\"deliveryTime\":{\"@type\":\"ShippingDeliveryTime\"");
+        j.append(",\"handlingTime\":{\"@type\":\"QuantitativeValue\",\"minValue\":0,\"maxValue\":1,\"unitCode\":\"DAY\"}");
+        j.append(",\"transitTime\":{\"@type\":\"QuantitativeValue\",\"minValue\":2,\"maxValue\":3,\"unitCode\":\"DAY\"}}}");
+        // As the policies page says: 14 days from receipt, by post, return shipping paid by the buyer.
+        j.append(",\"hasMerchantReturnPolicy\":{\"@type\":\"MerchantReturnPolicy\"");
+        j.append(",\"applicableCountry\":\"GR\"");
+        j.append(",\"returnPolicyCategory\":\"https://schema.org/MerchantReturnFiniteReturnWindow\"");
+        j.append(",\"merchantReturnDays\":").append(RETURN_DAYS);
+        j.append(",\"returnMethod\":\"https://schema.org/ReturnByMail\"");
+        j.append(",\"returnFees\":\"https://schema.org/ReturnFeesCustomerResponsibility\"");
+        j.append(",\"merchantReturnLink\":").append(json(props.siteUrl() + "/policies")).append("}");
         j.append("}}");
         return j.toString();
+    }
+
+    /**
+     * The product's star rating and latest reviews, only from published reviews by verified buyers
+     * (see ReviewService). Nothing at all when it has none: Google wants no empty rating.
+     */
+    private void appendReviews(StringBuilder j, String productId) {
+        RatingSummary s = reviewRepository.summary(productId);
+        if (s == null || !s.any()) return;
+        String average = BigDecimal.valueOf(s.average()).setScale(1, RoundingMode.HALF_UP).toPlainString();
+        j.append(",\"aggregateRating\":{\"@type\":\"AggregateRating\",\"ratingValue\":").append(json(average))
+                .append(",\"bestRating\":\"5\",\"worstRating\":\"1\",\"reviewCount\":").append(s.count()).append("}");
+        List<Review> latest = reviewRepository.findByProductIdAndStatusOrderByCreatedAtDesc(
+                productId, ReviewStatus.PUBLISHED, PageRequest.of(0, MARKUP_REVIEWS));
+        if (latest.isEmpty()) return;
+        j.append(",\"review\":[");
+        for (int i = 0; i < latest.size(); i++) {
+            Review r = latest.get(i);
+            if (i > 0) j.append(',');
+            j.append("{\"@type\":\"Review\"");
+            j.append(",\"author\":{\"@type\":\"Person\",\"name\":").append(json(r.getAuthor())).append("}");
+            j.append(",\"datePublished\":").append(json(r.getCreatedAt().atZone(ATHENS).toLocalDate().toString()));
+            j.append(",\"reviewRating\":{\"@type\":\"Rating\",\"ratingValue\":").append(json(String.valueOf(r.getRating())))
+                    .append(",\"bestRating\":\"5\",\"worstRating\":\"1\"}");
+            if (!r.getBody().isEmpty()) j.append(",\"reviewBody\":").append(json(r.getBody()));
+            j.append('}');
+        }
+        j.append(']');
     }
 
     private static void meta(StringBuilder h, String attr, String key, String value) {

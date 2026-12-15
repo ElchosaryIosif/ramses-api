@@ -4,49 +4,37 @@ import gr.ramsesbazaar.core.config.AppProperties;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionalEventListener;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.time.Duration;
-import java.util.List;
-import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Emails the shop for every new order through Brevo's transactional email API
- * (https://developers.brevo.com/reference/sendtransacemail). It goes over HTTPS rather
- * than SMTP, which Railway blocks on some plans. The order is already stored when this
- * runs, so a failed email never loses an order: it is still in the admin panel.
+ * Emails the shop for every new order. The order is already stored when this runs, so a
+ * failed email never loses an order: it is still in the admin panel.
  */
 @Slf4j
 @Component
 public class OrderNotifier {
 
     static final String ADMIN_URL = "https://ramsesbazaar.com/#admin";
-    private static final URI ENDPOINT = URI.create("https://api.brevo.com/v3/smtp/email");
-    private static final int ATTEMPTS = 2;
 
     private final AppProperties.Mail config;
     private final SettingsService settings;
-    private final JsonMapper json = JsonMapper.builder().build();
-    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+    private final BrevoMailer mailer;
     private final ExecutorService sender = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "order-notifier");
         t.setDaemon(true);
         return t;
     });
 
-    public OrderNotifier(AppProperties props, SettingsService settings) {
+    public OrderNotifier(AppProperties props, SettingsService settings, BrevoMailer mailer) {
         this.config = props.mail();
         this.settings = settings;
+        this.mailer = mailer;
         if (!config.enabled()) {
-            log.info("BREVO_API_KEY / ORDER_EMAIL_FROM not set: no email for new orders");
+            log.info("BREVO_API_KEY / ORDER_EMAIL_FROM not set: no email for new orders or review invites");
         }
     }
 
@@ -88,41 +76,7 @@ public class OrderNotifier {
             log.warn("New order not emailed: set ORDER_EMAIL_TO or the shop email in the admin panel");
             return;
         }
-        String payload = json.writeValueAsString(Map.of(
-                "sender", Map.of("name", "Ramses Bazaar", "email", config.from().trim()),
-                "to", List.of(Map.of("email", to)),
-                "replyTo", Map.of("email", order.email(), "name", order.name()),
-                "subject", subject(order),
-                "textContent", body(order)));
-        HttpRequest request = HttpRequest.newBuilder(ENDPOINT)
-                .timeout(Duration.ofSeconds(30))
-                .header("api-key", config.brevoApiKey().trim())
-                .header("content-type", "application/json")
-                .header("accept", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(payload))
-                .build();
-        for (int attempt = 1; attempt <= ATTEMPTS; attempt++) {
-            try {
-                HttpResponse<String> res = http.send(request, HttpResponse.BodyHandlers.ofString());
-                if (res.statusCode() / 100 == 2) return;
-                log.warn("Order email failed (attempt {}): HTTP {} {}", attempt, res.statusCode(), res.body());
-                // A rejected key or sender will not fix itself on a retry.
-                if (res.statusCode() / 100 == 4) return;
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return;
-            } catch (Exception e) {
-                log.warn("Order email failed (attempt {}): {}", attempt, e.toString());
-            }
-            if (attempt < ATTEMPTS) {
-                try {
-                    Thread.sleep(Duration.ofSeconds(20));
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return;
-                }
-            }
-        }
+        mailer.send(new BrevoMailer.Email(to, null, order.email(), order.name(), subject(order), body(order)));
     }
 
     private String recipient() {
