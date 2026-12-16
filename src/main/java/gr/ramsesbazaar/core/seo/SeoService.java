@@ -160,7 +160,7 @@ public class SeoService {
     }
 
     /**
-     * A plain list of links to every product page. nginx puts it into the home page and every
+     * A plain list of links to every product page and the shipping & returns page. nginx puts it into the home page and every
      * product page, so search engines find each product by following links in the HTML itself,
      * not only through the sitemap or after running the app's JavaScript. The app replaces it.
      */
@@ -174,7 +174,7 @@ public class SeoService {
             b.append("<li><a href=\"/p/").append(html(Slugs.of(p))).append("\">").append(html(p.getName()))
                     .append("</a> <span>€").append(p.getPrice().toPlainString()).append("</span></li>");
         }
-        b.append("</ul></nav>");
+        b.append("</ul><p><a href=\"/policies\">Αποστολές &amp; Επιστροφές</a></p></nav>");
         return b.toString();
     }
 

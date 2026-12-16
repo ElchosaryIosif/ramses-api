@@ -101,7 +101,8 @@ class SeoServiceTest {
         when(products.findAllByOrderByPositionAsc()).thenReturn(List.of(a));
         assertThat(seo.productLinks())
                 .contains("<a href=\"/p/" + Slugs.of(a) + "\">Scarab &lt;necklace&gt;</a>")
-                .contains("€12.50");
+                .contains("€12.50")
+                .contains("<a href=\"/policies\">");
     }
 
     @Test
