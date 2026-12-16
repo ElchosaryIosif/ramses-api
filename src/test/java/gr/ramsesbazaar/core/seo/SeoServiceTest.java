@@ -25,7 +25,8 @@ import static org.mockito.Mockito.when;
 class SeoServiceTest {
 
     private final ReviewRepository reviews = mock(ReviewRepository.class);
-    private final SeoService seo = new SeoService(mock(ProductRepository.class), reviews,
+    private final ProductRepository products = mock(ProductRepository.class);
+    private final SeoService seo = new SeoService(products, reviews,
             new AppProperties("s", "p", null, null, "https://ramsesbazaar.com"));
 
     private JsonNode productJsonLd(String category, String price) {
@@ -88,5 +89,24 @@ class SeoServiceTest {
         assertThat(review.path("reviewRating").path("ratingValue").asString()).isEqualTo("4");
         // Athens time: 00:30 on 2 December.
         assertThat(review.path("datePublished").asString()).isEqualTo("2026-12-02");
+    }
+
+    @Test
+    void productLinksPointToEveryProductPage() {
+        Product a = new Product();
+        a.setId("k3x9a");
+        a.setName("Scarab <necklace>");
+        a.setCategory("jewelry");
+        a.setPrice(new BigDecimal("12.50"));
+        when(products.findAllByOrderByPositionAsc()).thenReturn(List.of(a));
+        assertThat(seo.productLinks())
+                .contains("<a href=\"/p/" + Slugs.of(a) + "\">Scarab &lt;necklace&gt;</a>")
+                .contains("€12.50");
+    }
+
+    @Test
+    void noProductLinksWithoutProducts() {
+        when(products.findAllByOrderByPositionAsc()).thenReturn(List.of());
+        assertThat(seo.productLinks()).isEmpty();
     }
 }

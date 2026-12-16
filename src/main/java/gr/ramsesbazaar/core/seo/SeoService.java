@@ -159,6 +159,25 @@ public class SeoService {
         return b.toString();
     }
 
+    /**
+     * A plain list of links to every product page. nginx puts it into the home page and every
+     * product page, so search engines find each product by following links in the HTML itself,
+     * not only through the sitemap or after running the app's JavaScript. The app replaces it.
+     */
+    @Transactional(readOnly = true)
+    public String productLinks() {
+        List<Product> all = productRepository.findAllByOrderByPositionAsc();
+        if (all.isEmpty()) return "";
+        StringBuilder b = new StringBuilder();
+        b.append("<nav class=\"seo-links\" aria-label=\"Προϊόντα\"><h2>Όλα τα προϊόντα</h2><ul>");
+        for (Product p : all) {
+            b.append("<li><a href=\"/p/").append(html(Slugs.of(p))).append("\">").append(html(p.getName()))
+                    .append("</a> <span>€").append(p.getPrice().toPlainString()).append("</span></li>");
+        }
+        b.append("</ul></nav>");
+        return b.toString();
+    }
+
     /** Tags for an address that matches no product: tell search engines not to index it. */
     public String notFoundHead() {
         return "<title>" + html(SHOP) + "</title>\n<meta name=\"robots\" content=\"noindex\" />\n";

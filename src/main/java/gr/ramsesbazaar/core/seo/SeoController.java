@@ -75,6 +75,16 @@ public class SeoController {
                 .orElseGet(() -> ResponseEntity.notFound().build());
     }
 
+    @Operation(summary = "Links to every product",
+            description = "A list of links to all product pages, put into the shop's pages so crawlers find them.")
+    @GetMapping("/product-links")
+    public ResponseEntity<String> productLinks() {
+        return ResponseEntity.ok()
+                .contentType(HTML)
+                .cacheControl(CacheControl.maxAge(Duration.ofMinutes(5)).cachePublic())
+                .body(seoService.productLinks());
+    }
+
     /** This API's public origin, from the request (Railway's proxy headers give the scheme). */
     private static String apiOrigin() {
         return ServletUriComponentsBuilder.fromCurrentContextPath().replacePath(null).build().toUriString();
